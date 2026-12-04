@@ -314,3 +314,24 @@ fn worksheet_paths_delete_individually_without_changing_neighbours_or_shared_pag
     assert_eq!(scan.len(), 1);
     assert_eq!(scan[0].target.kind, ObjectKind::Image);
 }
+
+#[test]
+fn a_pasted_worksheet_rule_can_be_selected_and_deleted_again() {
+    let bytes = Arc::new(include_bytes!("../../../tests/fixtures/worksheet-editing/worksheet.pdf").to_vec());
+    let mut session = Session::new();
+    let id = session.open("worksheet.pdf", None, bytes, None).unwrap();
+    let doc = session.get(id).unwrap();
+    let original = doc.editable_objects(0).unwrap();
+    let target = ObjectTarget { kind: ObjectKind::Path, index: 1 };
+    let mut clipboard = ObjectClipboard::new(doc.copy_objects(0, &[target]).unwrap());
+    let paste = clipboard.paste(doc, 0).unwrap();
+    let before = render(&session, id);
+    session.apply(id, paste).unwrap();
+    let after = session.get(id).unwrap().editable_objects(0).unwrap();
+    assert_eq!(after.len(), original.len() + 1);
+    let pasted = after.last().unwrap();
+    assert_eq!(pasted.target.kind, ObjectKind::Path);
+    assert!(pasted.hits_path([218., 430.], 1.0));
+    session.apply(id, Edit::delete_objects(0, vec![pasted.target]).unwrap()).unwrap();
+    assert_eq!(render(&session, id).rgba, before.rgba);
+}

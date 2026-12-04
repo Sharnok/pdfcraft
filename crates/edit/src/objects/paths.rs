@@ -50,6 +50,7 @@ pub(super) struct Found {
     pub paint: usize,
     span: Range<usize>,
     ctm: Matrix,
+    paste_clip: Option<Rect>,
 }
 
 #[derive(Clone, Copy)]
@@ -57,6 +58,7 @@ struct State {
     ctm: Matrix,
     width: f64,
     restricted: bool,
+    paste_clip: Option<Rect>,
 }
 
 fn painted_object(mut path: BezPath, paint: &[u8], state: State, index: usize) -> Option<EditableObject> {
@@ -87,7 +89,7 @@ fn painted_object(mut path: BezPath, paint: &[u8], state: State, index: usize) -
     let pad = radius.unwrap_or_default().max(0.25);
     let bounds = path.bounding_box().inflate(pad, pad);
     let rect = [bounds.x0, bounds.y0, bounds.x1, bounds.y1];
-    if !valid_rect(rect) {
+    if !valid_rect(rect) || state.paste_clip.is_some_and(|clip| !clip.contains_rect(bounds)) {
         return None;
     }
     let geom = Geometry { path, fill, even_odd: paint.ends_with(b"*"), stroke_radius: radius };
@@ -144,9 +146,16 @@ pub(super) fn scan(doc: &Document, streams: &[ContentStream], pieces: &Pieces) -
         return Vec::new();
     }
     // PdfCraft-owned streams already have dedicated editing commands. Keep their metadata and paint together.
-    let owned: Vec<_> =
-        streams.iter().map(|s| doc.resolve(&s.entry).as_dict().is_some_and(|d| d.iter().any(|(k, _)| k.starts_with(b"PC")))).collect();
-    let mut state = State { ctm: Matrix::IDENTITY, width: 1.0, restricted: false };
+    let mut owned = Vec::with_capacity(streams.len());
+    let mut pasted = Vec::with_capacity(streams.len());
+    for s in streams {
+        let stream = doc.resolve(&s.entry);
+        let dict = stream.as_dict();
+        let paste = dict.and_then(|d| d.get(b"PCMark")).and_then(Object::as_name) == Some(b"Pasted");
+        pasted.push(paste);
+        owned.push(!paste && dict.is_some_and(|d| d.iter().any(|(k, _)| k.starts_with(b"PC"))));
+    }
+    let mut state = State { ctm: Matrix::IDENTITY, width: 1.0, restricted: false, paste_clip: None };
     let mut stack = Vec::new();
     let mut marked = Vec::new();
     let mut in_text = false;
@@ -182,7 +191,7 @@ pub(super) fn scan(doc: &Document, streams: &[ContentStream], pieces: &Pieces) -
                     && state.ctm.invert().is_some()
                     && let Some(object) = painted_object(std::mem::take(&mut path), name, state, out.len())
                 {
-                    out.push(Found { object, paint: i, span: first..op.span.end, ctm: state.ctm });
+                    out.push(Found { object, paint: i, span: first..op.span.end, ctm: state.ctm, paste_clip: state.paste_clip });
                     if out.len() > 5000 {
                         return Vec::new();
                     }
@@ -209,7 +218,21 @@ pub(super) fn scan(doc: &Document, streams: &[ContentStream], pieces: &Pieces) -
                 Some([w]) if w.is_finite() && w >= 0.0 => state.width = w,
                 _ => state.restricted = true,
             },
-            b"W" | b"W*" | b"gs" | b"scn" | b"SCN" => state.restricted = true,
+            b"W" | b"W*" => {
+                // Ungrouping the clipboard's synthetic Form inserts a rectangular BBox clip.
+                // A single axis-aligned rectangle can be proven to enclose the entire item.
+                // Verify the geometry even on streams that claim to come from the clipboard.
+                let (a, b) = pieces.pieces_of(op);
+                let [xx, xy, yx, yy, _, _] = state.ctm.0;
+                let rectangle = i.checked_sub(1).and_then(|j| parsed.ops.get(j)).is_some_and(|prev| prev.is("re") && start == Some(prev.span.start));
+                if pasted[a] && a == b && eligible && rectangle && ((xy == 0.0 && yx == 0.0) || (xx == 0.0 && yy == 0.0)) && path.is_finite() {
+                    let bounds = path.bounding_box();
+                    state.paste_clip = Some(state.paste_clip.map_or(bounds, |old| old.intersect(bounds)));
+                } else {
+                    state.restricted = true;
+                }
+            }
+            b"gs" | b"scn" | b"SCN" => state.restricted = true,
             b"Tr" if op.num_back(0).is_none_or(|m| m >= 4.0) => state.restricted = true,
             b"BT" => in_text = true,
             b"ET" => in_text = false,
@@ -242,6 +265,10 @@ pub(super) fn rewrite(doc: &mut Document, page: usize, indexes: &[usize], offset
     for index in indexes.iter().copied().collect::<BTreeSet<_>>() {
         let item = paths.get(index).ok_or_else(|| EditError::Invalid("A selected path no longer exists.".into()))?;
         let replacement = if let Some([dx, dy]) = offset {
+            let [x0, y0, x1, y1] = item.object.rect;
+            if item.paste_clip.is_some_and(|c| !c.contains_rect(Rect::new(x0 + dx, y0 + dy, x1 + dx, y1 + dy))) {
+                return Err(EditError::Invalid("The moved path would extend beyond its clip.".into()));
+            }
             let inverse = item.ctm.invert().ok_or_else(|| EditError::Invalid("The path transform cannot be inverted.".into()))?;
             let [a, b, c, d, _, _] = inverse.0;
             let translation = [a * dx + c * dy, b * dx + d * dy];
