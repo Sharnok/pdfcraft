@@ -286,7 +286,7 @@ fn worksheet_paths_delete_individually_without_changing_neighbours_or_shared_pag
         s.apply(id, Edit::delete_objects(0, vec![object.target]).unwrap()).unwrap();
         let after = render(&s, id);
         let mut changed = 0;
-        for (i, (old, new)) in before.rgba.chunks_exact(4).zip(after.rgba.chunks_exact(4)).enumerate() {
+        for (i, (old, new)) in before.rgba.as_chunks::<4>().0.iter().zip(after.rgba.as_chunks::<4>().0).enumerate() {
             if old != new {
                 let (x, y) = ((i as u32 % before.width) as f64, (before.height - 1 - i as u32 / before.width) as f64);
                 let [x0, y0, x1, y1] = object.rect;
