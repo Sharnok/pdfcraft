@@ -56,6 +56,11 @@ pub struct EditableObject {
 }
 
 impl EditableObject {
+    /// Direct optional-content group controlling a path, if any.
+    pub fn path_layer(&self) -> Option<(u32, u16)> {
+        self.path.as_ref()?.layer.map(|r| (r.num, r.generation))
+    }
+
     /// Test the actual painted path in page user space. Tolerance is in the same units.
     pub fn hits_path(&self, point: [f64; 2], tolerance: f64) -> bool {
         self.path.as_ref().is_some_and(|p| p.hit((point[0], point[1]).into(), tolerance))
@@ -120,7 +125,7 @@ pub fn editable_objects(doc: &Document, page: usize) -> Result<Vec<EditableObjec
             path: None,
         });
     }
-    let paths = paths::scan(doc, &streams, &crate::text::joined(&streams));
+    let paths = paths::scan(doc, page, &streams, &crate::text::joined(&streams));
     if paths.len() <= MAX_PAGE_OBJECTS.saturating_sub(objects.len()) {
         objects.extend(paths.into_iter().map(|p| p.object));
     }

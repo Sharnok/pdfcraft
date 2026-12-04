@@ -22,6 +22,7 @@ use crate::canvas::{DocView, PageGeometry, PageSession, PageXform};
 #[derive(Default)]
 pub(crate) struct ObjectSelection {
     generation: Option<u64>,
+    layer_visibility: Vec<bool>,
     cache: HashMap<usize, Result<Vec<EditableObject>, String>>,
     page: Option<usize>,
     selected: Vec<EditableObject>,
@@ -115,6 +116,11 @@ impl ObjectSelection {
             return;
         }
         let generation = doc.edit_generation();
+        if !self.layer_visibility.iter().copied().eq(doc.info.layers.iter().map(|l| l.visible)) {
+            self.cache.clear();
+            self.clear();
+            self.layer_visibility = doc.info.layers.iter().map(|l| l.visible).collect();
+        }
         if self.generation != Some(generation) {
             self.cache.clear();
             let expected = self.pending.take();

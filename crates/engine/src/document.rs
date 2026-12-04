@@ -336,7 +336,10 @@ impl Document {
     /// appear once. Rectangles are user-space points, independent of the viewer's zoom.
     pub fn editable_objects(&self, page: usize) -> Result<Vec<EditableObject>, String> {
         let editor = self.editor.as_ref().ok_or("the document can't be read")?;
-        pdfcraft_edit::editable_objects(&editor.cos, page).map_err(|e| e.to_string())
+        let mut objects = pdfcraft_edit::editable_objects(&editor.cos, page).map_err(|e| e.to_string())?;
+        let visible: std::collections::HashSet<_> = self.info.layers.iter().filter(|l| l.visible).map(|l| l.id).collect();
+        objects.retain(|o| o.path_layer().is_none_or(|id| visible.contains(&id)));
+        Ok(objects)
     }
 
     /// Displayed top-left-origin motion to a user-space vector. Use the linear map only,

@@ -265,6 +265,12 @@ fn worksheet_paths_delete_individually_without_changing_neighbours_or_shared_pag
     let other_page = s.get(id).unwrap().editable_objects(1).unwrap();
     let before = render(&s, id);
     let paths: Vec<_> = original.iter().filter(|o| o.target.kind == ObjectKind::Path).collect();
+    assert!(s.set_layer_visible(id, 0, false));
+    let hidden = s.get(id).unwrap().editable_objects(0).unwrap();
+    assert_eq!(hidden.len() + 1, original.len());
+    assert!(hidden.iter().all(|o| o.path_layer().is_none()));
+    assert!(s.set_layer_visible(id, 0, true));
+    assert_eq!(s.get(id).unwrap().editable_objects(0).unwrap(), original);
     let ink = [
         [200., 470.],
         [200., 448.],
@@ -275,10 +281,14 @@ fn worksheet_paths_delete_individually_without_changing_neighbours_or_shared_pag
         [345., 333.5],
         [49., 236.],
         [130., 239.],
+        [300., 241.],
         [100., 64.],
+        [406., 226.],
         [80., 105.],
     ];
-    assert_eq!(paths.len(), ink.len(), "clip, optional shape and nested Form members stay out of the path inventory");
+    assert_eq!(paths.len(), ink.len(), "the clipped stroke and visible layer square are individual targets");
+    assert!(!paths[9].hits_path([260., 241.], 1.0));
+    assert!(!paths[9].path_intersects([250., 236.], [275., 246.]));
     assert!(!paths[3].hits_path([70., 335.], 1.0), "the hollow rectangle's interior is empty");
     assert!(!paths[7].hits_path([58., 240.], 0.0), "the outlined letter has a counter");
     for (object, point) in paths.iter().zip(ink) {
@@ -308,11 +318,34 @@ fn worksheet_paths_delete_individually_without_changing_neighbours_or_shared_pag
         assert_eq!(render(&s, id).rgba, after.rgba);
         s.undo(id).unwrap();
     }
+    let all = original.iter().map(|o| o.target).collect();
+    s.apply(id, Edit::delete_objects(0, all).unwrap()).unwrap();
+    let blank = render(&s, id);
+    assert!(blank.rgba.as_chunks::<4>().0.iter().all(|p| p[0..3] == [255; 3] || p[3] == 0), "a bulk delete must leave the actual page blank");
+    assert_eq!(s.get(id).unwrap().editable_objects(1).unwrap(), other_page);
     let raster = Arc::new(include_bytes!("../../../tests/fixtures/worksheet-editing/flattened.pdf").to_vec());
     let flat = s.open("scan.pdf", None, raster, None).unwrap();
     let scan = s.get(flat).unwrap().editable_objects(0).unwrap();
     assert_eq!(scan.len(), 1);
     assert_eq!(scan[0].target.kind, ObjectKind::Image);
+}
+
+#[test]
+fn tagged_boxes_and_rules_delete_together_and_undo_to_identical_pixels() {
+    let content = "/Artifact << /MCID 3 >> BDC 20 240 130 2 re f EMC /Figure << /MCID 4 >> BDC q 35 75 100 45 re W n 25 95 m 165 95 l S Q EMC";
+    let mut s = Session::new();
+    let id = s.open("tagged.pdf", None, pdf(&[(content, "<< >>")], &[]), None).unwrap();
+    let original = render(&s, id);
+    let objects = s.get(id).unwrap().editable_objects(0).unwrap();
+    assert_eq!(objects.len(), 2);
+    assert!(objects[1].hits_path([55., 95.], 1.));
+    assert!(!objects[1].hits_path([150., 95.], 1.));
+    s.apply(id, Edit::delete_objects(0, objects.iter().map(|o| o.target).collect()).unwrap()).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    let reopened = s.open("clean.pdf", None, saved, None).unwrap();
+    assert!(render(&s, reopened).rgba.as_chunks::<4>().0.iter().all(|p| p[0..3] == [255; 3] || p[3] == 0));
+    s.undo(id).unwrap();
+    assert_eq!(render(&s, id).rgba, original.rgba);
 }
 
 #[test]

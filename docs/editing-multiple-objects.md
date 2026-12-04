@@ -85,10 +85,11 @@ Other pages sharing that stream continue to use the original. An ordinary save a
 Earlier revisions may still contain deleted material. Use the redaction workflow for sensitive content.
 
 Form placements retain their existing group selection. A flattened scan has one image and its internal
-writing lines have no path references. Paths that depend on clipping, an explicit graphics-state
-dictionary, pattern colour, optional content or semantic marked content are left alone. Simple
-marked artifacts are supported. The editor also skips ambiguous streams and drawings beyond its
-path-complexity limits.
+writing lines have no path references. Rectangular clips limit the selectable part of a path.
+Deleting it preserves the clip for adjacent artwork. Paths in simple MCID-tagged content retain
+their surrounding tags. Paths in a directly named optional-content group can be selected while
+that layer is visible. Complex clips, membership expressions, replacement-text properties,
+explicit graphics-state dictionaries and pattern colours remain outside this path inventory.
 
 ## CLI and MCP
 

@@ -1,11 +1,11 @@
 //! Standalone painted paths (ISO 32000-2 §§8.4–8.5). Only contiguous construction
-//! and paint operators belong to an item. A clip, marked semantic content, or an
-//! unresolved graphics state makes the affected paths ineligible.
+//! and paint operators belong to an item. Rectangular clipping and marked-content
+//! membership survive edits, so other drawing operations retain their context.
 use std::{collections::BTreeSet, ops::Range, sync::Arc};
 
 use kurbo::{BezPath, Line, ParamCurve, ParamCurveNearest, PathEl, Point, Rect, Shape};
 use pdfcraft_content::{Matrix, Op, Pieces};
-use pdfcraft_cos::{Document, Object};
+use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
 use super::{EditableObject, ObjectKind, ObjectTarget, checked_streams, valid_rect};
 use crate::{EditError, text::ContentStream};
@@ -13,6 +13,8 @@ use crate::{EditError, text::ContentStream};
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Geometry {
     path: BezPath,
+    clip: Option<Rect>,
+    pub(super) layer: Option<ObjRef>,
     fill: bool,
     even_odd: bool,
     stroke_radius: Option<f64>,
@@ -20,6 +22,10 @@ pub(super) struct Geometry {
 
 impl Geometry {
     pub(super) fn intersects(&self, area: Rect) -> bool {
+        let area = self.clip.map_or(area, |c| c.intersect(area));
+        if area.is_zero_area() {
+            return false;
+        }
         let radius = self.stroke_radius.unwrap_or_default();
         let area = area.inflate(radius, radius);
         let corners = [Point::new(area.x0, area.y0), Point::new(area.x1, area.y0), Point::new(area.x1, area.y1), Point::new(area.x0, area.y1)];
@@ -34,6 +40,9 @@ impl Geometry {
     }
 
     pub(super) fn hit(&self, point: Point, tolerance: f64) -> bool {
+        if self.clip.is_some_and(|c| !c.inflate(tolerance, tolerance).contains(point)) {
+            return false;
+        }
         if self.fill {
             let winding = self.path.winding(point);
             if (self.even_odd && winding % 2 != 0) || (!self.even_odd && winding != 0) {
@@ -50,7 +59,8 @@ pub(super) struct Found {
     pub paint: usize,
     span: Range<usize>,
     ctm: Matrix,
-    paste_clip: Option<Rect>,
+    clip: Option<Rect>,
+    full_bounds: Rect,
 }
 
 #[derive(Clone, Copy)]
@@ -58,10 +68,10 @@ struct State {
     ctm: Matrix,
     width: f64,
     restricted: bool,
-    paste_clip: Option<Rect>,
+    clip: Option<Rect>,
 }
 
-fn painted_object(mut path: BezPath, paint: &[u8], state: State, index: usize) -> Option<EditableObject> {
+fn painted_object(mut path: BezPath, paint: &[u8], state: State, layer: Option<ObjRef>, index: usize) -> Option<(EditableObject, Rect)> {
     let fill = !matches!(paint, b"S" | b"s");
     if fill {
         // PDF fills implicitly close every open subpath, including holes. Keep the original
@@ -87,19 +97,20 @@ fn painted_object(mut path: BezPath, paint: &[u8], state: State, index: usize) -
     // Maximum stretch of the CTM (largest singular value), including shear.
     let radius = stroke.then(|| 0.25 * state.width * ((a + d).hypot(b - c) + (a - d).hypot(b + c)));
     let pad = radius.unwrap_or_default().max(0.25);
-    let bounds = path.bounding_box().inflate(pad, pad);
+    let full_bounds = path.bounding_box().inflate(pad, pad);
+    let bounds = state.clip.map_or(full_bounds, |c| c.intersect(full_bounds));
     let rect = [bounds.x0, bounds.y0, bounds.x1, bounds.y1];
-    if !valid_rect(rect) || state.paste_clip.is_some_and(|clip| !clip.contains_rect(bounds)) {
+    if !valid_rect(rect) {
         return None;
     }
-    let geom = Geometry { path, fill, even_odd: paint.ends_with(b"*"), stroke_radius: radius };
-    Some(EditableObject {
-        target: ObjectTarget { kind: ObjectKind::Path, index },
-        rect,
-        content_type: "path",
-        text: None,
-        path: Some(Arc::new(geom)),
-    })
+    let geom = Geometry { path, clip: state.clip, layer, fill, even_odd: paint.ends_with(b"*"), stroke_radius: radius };
+    if state.clip.is_some_and(|c| !c.contains_rect(full_bounds) && !geom.intersects(c)) {
+        return None;
+    }
+    Some((
+        EditableObject { target: ObjectTarget { kind: ObjectKind::Path, index }, rect, content_type: "path", text: None, path: Some(Arc::new(geom)) },
+        full_bounds,
+    ))
 }
 
 fn construct(path: &mut BezPath, op: &Op, matrix: Matrix) -> Option<()> {
@@ -140,24 +151,58 @@ fn construct(path: &mut BezPath, op: &Op, matrix: Matrix) -> Option<()> {
     Some(())
 }
 
-pub(super) fn scan(doc: &Document, streams: &[ContentStream], pieces: &Pieces) -> Vec<Found> {
+// Keep the marked-content delimiters and properties in the document. Only enter simple
+// associations whose visibility can be checked by the engine. A nested second layer or an
+// OCMD visibility expression needs a richer visibility predicate.
+#[derive(Clone, Copy, Default)]
+struct Mark {
+    skip: bool,
+    layer: Option<ObjRef>,
+}
+
+impl Mark {
+    fn enter(mut self, op: &Op, properties: Option<&Dict>, doc: &Document) -> Self {
+        if op.name_back(1) == Some(b"OC") && op.is("BDC") {
+            let group = op.name_back(0).and_then(|name| properties?.get(name));
+            let id = group
+                .and_then(Object::as_ref)
+                .filter(|id| doc.get(*id).as_dict().and_then(|d| d.get(b"Type")).and_then(Object::as_name) == Some(b"OCG"));
+            self.skip |= id.is_none() || (self.layer.is_some() && self.layer != id);
+            self.layer = id;
+        } else {
+            // A standard association with only an MCID is safe to leave in place after
+            // removing a drawing. Keep replacement text and other property semantics opaque.
+            let tagged = op.is("BDC")
+                && op.name_back(1).is_some_and(|tag| tag != b"OC")
+                && op
+                    .back(0)
+                    .and_then(Object::as_dict)
+                    .is_some_and(|d| d.iter().all(|(k, _)| k == b"MCID") && d.get(b"MCID").and_then(Object::as_int).is_some_and(|n| n >= 0));
+            self.skip |= !(tagged || (op.is("BMC") && op.name_back(0) == Some(b"Artifact")));
+        }
+        self
+    }
+}
+
+pub(super) fn scan(doc: &Document, page: usize, streams: &[ContentStream], pieces: &Pieces) -> Vec<Found> {
     let parsed = pieces.parse();
     if parsed.skipped != 0 || parsed.ambiguous_images != 0 || parsed.ops.len() > 100_000 {
         return Vec::new();
     }
     // PdfCraft-owned streams already have dedicated editing commands. Keep their metadata and paint together.
     let mut owned = Vec::with_capacity(streams.len());
-    let mut pasted = Vec::with_capacity(streams.len());
     for s in streams {
         let stream = doc.resolve(&s.entry);
         let dict = stream.as_dict();
         let paste = dict.and_then(|d| d.get(b"PCMark")).and_then(Object::as_name) == Some(b"Pasted");
-        pasted.push(paste);
         owned.push(!paste && dict.is_some_and(|d| d.iter().any(|(k, _)| k.starts_with(b"PC"))));
     }
-    let mut state = State { ctm: Matrix::IDENTITY, width: 1.0, restricted: false, paste_clip: None };
+    let page = pdfcraft_model::page_at(doc, page);
+    let resources = page.as_ref().and_then(|p| p.dict.get(b"Resources")).map(|r| doc.resolve(r));
+    let properties = resources.as_ref().and_then(|r| r.as_dict()?.get(b"Properties")).map(|p| doc.resolve(p));
+    let mut state = State { ctm: Matrix::IDENTITY, width: 1.0, restricted: false, clip: None };
     let mut stack = Vec::new();
-    let mut marked = Vec::new();
+    let mut marked: Vec<Mark> = Vec::new();
     let mut in_text = false;
     let mut start = None;
     let mut eligible = true;
@@ -171,7 +216,7 @@ pub(super) fn scan(doc: &Document, streams: &[ContentStream], pieces: &Pieces) -
                 let (a, b) = pieces.pieces_of(op);
                 eligible &= !in_text
                     && !state.restricted
-                    && !marked.last().copied().unwrap_or(false)
+                    && !marked.last().is_some_and(|m| m.skip)
                     && !owned[a..=b].contains(&true)
                     && path.elements().len() < 8192;
                 if eligible {
@@ -189,9 +234,10 @@ pub(super) fn scan(doc: &Document, streams: &[ContentStream], pieces: &Pieces) -
                     && !path.is_empty()
                     && path.is_finite()
                     && state.ctm.invert().is_some()
-                    && let Some(object) = painted_object(std::mem::take(&mut path), name, state, out.len())
+                    && let Some((object, full_bounds)) =
+                        painted_object(std::mem::take(&mut path), name, state, marked.last().and_then(|m| m.layer), out.len())
                 {
-                    out.push(Found { object, paint: i, span: first..op.span.end, ctm: state.ctm, paste_clip: state.paste_clip });
+                    out.push(Found { object, paint: i, span: first..op.span.end, ctm: state.ctm, clip: state.clip, full_bounds });
                     if out.len() > 5000 {
                         return Vec::new();
                     }
@@ -219,15 +265,13 @@ pub(super) fn scan(doc: &Document, streams: &[ContentStream], pieces: &Pieces) -
                 _ => state.restricted = true,
             },
             b"W" | b"W*" => {
-                // Ungrouping the clipboard's synthetic Form inserts a rectangular BBox clip.
-                // A single axis-aligned rectangle can be proven to enclose the entire item.
-                // Verify the geometry even on streams that claim to come from the clipboard.
-                let (a, b) = pieces.pieces_of(op);
+                // A rectangle in page space has an exact intersection with earlier rectangular
+                // clips. Its construction, W and terminating paint/n remain in the stream.
                 let [xx, xy, yx, yy, _, _] = state.ctm.0;
                 let rectangle = i.checked_sub(1).and_then(|j| parsed.ops.get(j)).is_some_and(|prev| prev.is("re") && start == Some(prev.span.start));
-                if pasted[a] && a == b && eligible && rectangle && ((xy == 0.0 && yx == 0.0) || (xx == 0.0 && yy == 0.0)) && path.is_finite() {
+                if eligible && rectangle && ((xy == 0.0 && yx == 0.0) || (xx == 0.0 && yy == 0.0)) && path.is_finite() {
                     let bounds = path.bounding_box();
-                    state.paste_clip = Some(state.paste_clip.map_or(bounds, |old| old.intersect(bounds)));
+                    state.clip = Some(state.clip.map_or(bounds, |old| old.intersect(bounds)));
                 } else {
                     state.restricted = true;
                 }
@@ -240,8 +284,7 @@ pub(super) fn scan(doc: &Document, streams: &[ContentStream], pieces: &Pieces) -
                 if marked.len() >= 1024 {
                     return Vec::new();
                 }
-                let skip = marked.last().copied().unwrap_or(false) || !op.is("BMC") || op.name_back(0) != Some(b"Artifact");
-                marked.push(skip);
+                marked.push(marked.last().copied().unwrap_or_default().enter(op, properties.as_ref().and_then(|p| p.as_dict()), doc));
             }
             b"EMC" if marked.pop().is_none() => return Vec::new(),
             _ => {}
@@ -260,13 +303,13 @@ pub(super) fn rewrite(doc: &mut Document, page: usize, indexes: &[usize], offset
     }
     let streams = checked_streams(doc, page)?;
     let pieces = crate::text::joined(&streams);
-    let paths = scan(doc, &streams, &pieces);
+    let paths = scan(doc, page, &streams, &pieces);
     let mut edits = Vec::new();
     for index in indexes.iter().copied().collect::<BTreeSet<_>>() {
         let item = paths.get(index).ok_or_else(|| EditError::Invalid("A selected path no longer exists.".into()))?;
         let replacement = if let Some([dx, dy]) = offset {
-            let [x0, y0, x1, y1] = item.object.rect;
-            if item.paste_clip.is_some_and(|c| !c.contains_rect(Rect::new(x0 + dx, y0 + dy, x1 + dx, y1 + dy))) {
+            let bounds = item.full_bounds;
+            if item.clip.is_some_and(|c| !c.contains_rect(bounds) || !c.contains_rect(bounds + kurbo::Vec2::new(dx, dy))) {
                 return Err(EditError::Invalid("The moved path would extend beyond its clip.".into()));
             }
             let inverse = item.ctm.invert().ok_or_else(|| EditError::Invalid("The path transform cannot be inverted.".into()))?;
