@@ -72,10 +72,28 @@ A frontend with an additional view rotation converts its pointer positions to di
 first. Duplicate, missing, non-finite, oversized, or unsupported targets fail atomically. Engine callers
 re-list after changes; the automation generation guard detects stale references before the edit.
 
+## Worksheet lines and shapes
+
+In **Edit text & images**, click a writing line, the edge of a hollow shape, or the inside of a filled shape.
+A rectangle dragged from empty space can select paths alongside text and pictures. Use Delete to remove
+the selected items as one undo step. A dashed rule is one path, including its gaps. A compound path is
+one item, including its holes. A page number drawn with a font remains a text item.
+
+The editor recognizes standalone lines, rectangles and Bézier paths painted directly on a page.
+Deletion removes their path construction and paint instructions from a new copy of the changed stream.
+Other pages sharing that stream continue to use the original. An ordinary save appends a revision.
+Earlier revisions may still contain deleted material. Use the redaction workflow for sensitive content.
+
+Form placements retain their existing group selection. A flattened scan has one image and its internal
+writing lines have no path references. Paths that depend on clipping, an explicit graphics-state
+dictionary, pattern colour, optional content or semantic marked content are left alone. Simple
+marked artifacts are supported. The editor also skips ambiguous streams and drawings beyond its
+path-complexity limits.
+
 ## CLI and MCP
 
 Both frontends use the same tools. `object_list` returns a document `generation` and items with
-`kind` (`added`, `text`, or `image`), 1-based `index`, `type`, displayed `rect`, and optional `text`.
+`kind` (`added`, `text`, `image`, or `path`), 1-based `index`, `type`, displayed `rect`, and optional `text`.
 Treat those references as belonging to that generation and pass it back when moving:
 
 ```json
@@ -84,6 +102,8 @@ Treat those references as belonging to that generation and pass it back when mov
   {"tool":"object_list","args":{"doc":1,"page":1}}
 ]
 ```
+
+To delete selected items, call `object_delete` with `doc`, `page`, the listed `generation` and an explicit array of `objects` containing their `kind` and `index`. The edit permission is checked and the deletion is one undo step.
 
 After choosing references from the returned list, use a move call like this in the same MCP
 session. For a CLI script, include `doc_open` in that script before the move:

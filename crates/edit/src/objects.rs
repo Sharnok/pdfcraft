@@ -10,6 +10,7 @@ use crate::text::ContentStream;
 use crate::{Content, EditError};
 
 mod clip;
+mod paths;
 pub use clip::{CopiedObjects, copy_objects, paste_objects};
 
 pub const MAX_MOVE_OBJECTS: usize = 1_000;
@@ -23,6 +24,7 @@ pub enum ObjectKind {
     Added,
     Text,
     Image,
+    Path,
 }
 
 impl ObjectKind {
@@ -31,6 +33,7 @@ impl ObjectKind {
             Self::Added => "added",
             Self::Text => "text",
             Self::Image => "image",
+            Self::Path => "path",
         }
     }
 }
@@ -49,6 +52,27 @@ pub struct EditableObject {
     pub rect: [f64; 4],
     pub content_type: &'static str,
     pub text: Option<String>,
+    path: Option<std::sync::Arc<paths::Geometry>>,
+}
+
+impl EditableObject {
+    /// Test the actual painted path in page user space. Tolerance is in the same units.
+    pub fn hits_path(&self, point: [f64; 2], tolerance: f64) -> bool {
+        self.path.as_ref().is_some_and(|p| p.hit((point[0], point[1]).into(), tolerance))
+    }
+
+    /// Whether path ink intersects a marquee whose opposite corners are in page user space.
+    pub fn path_intersects(&self, a: [f64; 2], b: [f64; 2]) -> bool {
+        self.path.as_ref().is_some_and(|p| p.intersects(kurbo::Rect::from_points((a[0], a[1]), (b[0], b[1]))))
+    }
+}
+
+/// Delete standalone paths from the active page, copying changed content streams.
+pub fn delete_paths(doc: &mut Document, page: usize, indexes: &[usize]) -> Result<(), EditError> {
+    if indexes.len() > MAX_MOVE_OBJECTS {
+        return Err(EditError::Invalid("Too many paths selected for deletion.".into()));
+    }
+    paths::rewrite(doc, page, indexes, None)
 }
 
 fn valid_rect(rect: [f64; 4]) -> bool {
@@ -56,7 +80,7 @@ fn valid_rect(rect: [f64; 4]) -> bool {
 }
 
 pub fn editable_objects(doc: &Document, page: usize) -> Result<Vec<EditableObject>, EditError> {
-    checked_streams(doc, page)?;
+    let streams = checked_streams(doc, page)?;
     let added: Vec<_> = crate::list_added(doc).into_iter().filter(|a| a.page == page).collect();
     if added.len() > MAX_PAGE_OBJECTS {
         return Err(EditError::Invalid("this page has too many objects to select together".into()));
@@ -74,6 +98,7 @@ pub fn editable_objects(doc: &Document, page: usize) -> Result<Vec<EditableObjec
             rect: geometry.get(index).ok_or_else(|| EditError::Invalid("an added item has no placement".into()))?.rect,
             content_type,
             text,
+            path: None,
         });
     }
     for (index, b) in crate::text::selectable_blocks(doc, page, &excluded)? {
@@ -82,6 +107,7 @@ pub fn editable_objects(doc: &Document, page: usize) -> Result<Vec<EditableObjec
             rect: b.rect,
             content_type: "text",
             text: Some(b.text),
+            path: None,
         });
     }
     for (index, image) in crate::images::selectable_images(doc, page, &excluded)? {
@@ -91,7 +117,12 @@ pub fn editable_objects(doc: &Document, page: usize) -> Result<Vec<EditableObjec
             rect,
             content_type: if image.is_form { "form" } else { "image" },
             text: None,
+            path: None,
         });
+    }
+    let paths = paths::scan(doc, &streams, &crate::text::joined(&streams));
+    if paths.len() <= MAX_PAGE_OBJECTS.saturating_sub(objects.len()) {
+        objects.extend(paths.into_iter().map(|p| p.object));
     }
     if objects.len() > MAX_PAGE_OBJECTS {
         return Err(EditError::Invalid("this page has too many objects to select together".into()));
@@ -126,6 +157,7 @@ pub fn move_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget], o
     }
     let indexes = |kind| targets.iter().filter(|t| t.kind == kind).map(|t| t.index).collect::<Vec<_>>();
     let mut work = doc.clone();
+    paths::rewrite(&mut work, page, &indexes(ObjectKind::Path), Some(offset))?;
     crate::text::translate_blocks(&mut work, page, &indexes(ObjectKind::Text), offset)?;
     crate::images::translate_images(&mut work, page, &indexes(ObjectKind::Image), offset)?;
     translate_added(&mut work, page, &indexes(ObjectKind::Added), offset)?;

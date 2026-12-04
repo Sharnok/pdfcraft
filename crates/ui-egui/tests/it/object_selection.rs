@@ -672,3 +672,48 @@ fn a_picture_for_a_native_edit_paste_with_a_context_menu_open_lands_on_the_page(
     assert_ne!(can_undo(&h, 0), before, "the picture was dropped");
     assert_eq!(can_undo(&h, 0).as_deref(), Some("Add image"), "the picture landed on the page");
 }
+
+#[test]
+fn worksheet_rules_join_text_and_images_in_one_undoable_delete() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1000.0)).with_step_dt(0.25).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = clipboard_app(&cc.egui_ctx, &Copies::default());
+        let bytes = include_bytes!("../../../../tests/fixtures/worksheet-editing/worksheet.pdf").to_vec();
+        app.open_bytes(&cc.egui_ctx, "worksheet.pdf", None, bytes).unwrap();
+        app.set_option(&cc.egui_ctx, "zoom", "75").unwrap();
+        assert!(app.execute(&cc.egui_ctx, "edit.edit_text"));
+        app
+    });
+    crate::support::settle(&mut h);
+    let xy = |h: &Harness<'static, PdfCraftApp>, x: f32, y: f32| {
+        let r = h.state().views[0].page_screen_rect(0).unwrap();
+        r.min + egui::vec2(x * r.width() / 480.0, (600.0 - y) * r.height() / 600.0)
+    };
+    let before = objects(&h);
+    let p = xy(&h, 205., 448.);
+    click(&mut h, p, Modifiers::NONE);
+    h.get_by_label("1 object selected");
+    h.key_press(Key::Delete);
+    h.run_steps(4);
+    assert_eq!(objects(&h).len() + 1, before.len());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    assert_eq!(objects(&h), before);
+    let (a, b) = (xy(&h, 24., 572.), xy(&h, 280., 418.));
+    drag(&mut h, a, b);
+    h.get_by_label("5 objects selected");
+    let picture = xy(&h, 290., 140.);
+    click(&mut h, picture, Modifiers::SHIFT);
+    h.get_by_label("6 objects selected");
+    h.key_press(Key::Delete);
+    h.run_steps(4);
+    let after = objects(&h);
+    assert_eq!(after.len() + 6, before.len());
+    assert!(!after.iter().any(|o| o.text.as_deref() == Some("Patterns and shapes") || o.content_type == "image"));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    assert_eq!(objects(&h), before);
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    h.run_steps(4);
+    assert_eq!(objects(&h), after);
+}

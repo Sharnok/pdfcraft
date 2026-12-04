@@ -390,7 +390,8 @@ impl Automation {
                 Some("added") => ObjectKind::Added,
                 Some("text") => ObjectKind::Text,
                 Some("image") => ObjectKind::Image,
-                _ => return Err(bad("object kind must be added, text or image (see object_list)")),
+                Some("path") => ObjectKind::Path,
+                _ => return Err(bad("object kind must be added, text, path or image (see object_list)")),
             };
             let index = row
                 .get("index")
@@ -418,6 +419,20 @@ impl Automation {
         let mut result = self.apply(a, Edit::MoveObjects { page, objects: targets, offset })?;
         result["moved"] = json!(count);
         Ok(result)
+    }
+
+    pub(crate) fn object_delete(&mut self, a: &Args) -> Result<Value> {
+        if a.get("generation").is_none() || a.get("objects").is_none() || a.get("all").is_some() {
+            return Err(bad("object_delete requires explicit objects and their generation from object_list"));
+        }
+        let page = self.page(a)?;
+        let targets = self.object_targets(a, page)?;
+        let inventory: std::collections::BTreeSet<_> = self.doc(a)?.editable_objects(page).map_err(failed)?.into_iter().map(|o| o.target).collect();
+        if targets.iter().any(|t| !inventory.contains(t)) {
+            return Err(failed("a selected object no longer exists; call object_list again"));
+        }
+        let edit = Edit::delete_objects(page, targets).ok_or_else(|| bad("select at least one object"))?;
+        self.apply(a, edit)
     }
 
     /// Edit ▸ Copy (or with `cut`, Cut) of objects selected together, kept for object_paste into

@@ -4,7 +4,7 @@
 
 Every asset PdfCraft includes, bundles or uses to build its published material, with its author, source and licence. The policy is in [AGENTS.md](AGENTS.md) §1. The machine-readable list, with the SHA-256 of every asset, is [ATTRIBUTION.toml](ATTRIBUTION.toml). Licence texts are kept beside the assets and summarised in [NOTICE](NOTICE).
 
-## In this repository (144)
+## In this repository (146)
 
 | Asset | Title | Author | Licence | Source | Used for |
 |---|---|---|---|---|---|
@@ -152,6 +152,8 @@ Every asset PdfCraft includes, bundles or uses to build its published material, 
 | `assets/icons/move-horizontal.svg` | Lucide icon "move-horizontal" | Lucide Contributors (portions Cole Bemis, Feather) | ISC AND MIT | https://github.com/lucide-icons/lucide (npm lucide-static 1.49.0, icons/move-horizontal.svg) | UI icon, embedded via crates/ui-egui/src/icons.rs |
 | `assets/icons/panel-left.svg` | Lucide icon "panel-left" | Lucide Contributors (portions Cole Bemis, Feather) | ISC AND MIT | https://github.com/lucide-icons/lucide (npm lucide-static 1.49.0, icons/panel-left.svg) | UI icon, embedded via crates/ui-egui/src/icon_data.rs |
 | `assets/icons/panel-right.svg` | Lucide icon "panel-right" | Lucide Contributors (portions Cole Bemis, Feather) | ISC AND MIT | https://github.com/lucide-icons/lucide (npm lucide-static 1.49.0, icons/panel-right.svg) | UI icon, embedded via crates/ui-egui/src/icon_data.rs |
+| `tests/fixtures/worksheet-editing/flattened.pdf` | Worksheet editing fixture (flattened) | PdfCraft contributors | MIT OR Apache-2.0 | tests/fixtures/worksheet-editing/generate_worksheet.py | Original synthetic page content for editing regression tests. Generated with Python's standard library and no third-party assets. |
+| `tests/fixtures/worksheet-editing/worksheet.pdf` | Worksheet editing fixture (worksheet) | PdfCraft contributors | MIT OR Apache-2.0 | tests/fixtures/worksheet-editing/generate_worksheet.py | Original synthetic page content for editing regression tests. Generated with Python's standard library and no third-party assets. |
 
 ## Compiled in through dependencies (24)
 

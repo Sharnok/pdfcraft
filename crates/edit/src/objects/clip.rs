@@ -72,6 +72,14 @@ pub fn copy_objects(doc: &Document, page: usize, targets: &[ObjectTarget]) -> Re
     let ops = pieces.parse().ops;
     let mut keep = crate::text::paragraph_ops(doc, page, &indexes(ObjectKind::Text), false)?;
     keep.extend(crate::images::image_ops(doc, page, &indexes(ObjectKind::Image))?);
+    let selected_paths = indexes(ObjectKind::Path);
+    if !selected_paths.is_empty() {
+        let paths = super::paths::scan(doc, &streams, &pieces);
+        for index in selected_paths {
+            let path = paths.get(index).ok_or_else(|| EditError::Invalid("A selected path no longer exists.".into()))?;
+            keep.insert(path.paint);
+        }
+    }
     // Added content owns its stream: everything that stream paints is the item.
     let added: Vec<_> = crate::list_added(doc).into_iter().filter(|a| a.page == page).collect();
     let owned = indexes(ObjectKind::Added)

@@ -583,10 +583,12 @@ pub(crate) fn edit_text_press(
                 && start.clicks >= 2
                 && start.origin.distance(pos) <= 3.0
                 && let Some(target) = session.objects.target_at(index)
+                && target.kind != pdfcraft_engine::ObjectKind::Path
             {
                 session.objects.clear();
                 let mut forwarded = *press;
                 return match target.kind {
+                    pdfcraft_engine::ObjectKind::Path => None,
                     pdfcraft_engine::ObjectKind::Text => {
                         forwarded.owner = Owner::Paragraph { block: target.index };
                         crate::tools::edit_text_ui::paragraph_press(session, doc, &forwarded, geo)

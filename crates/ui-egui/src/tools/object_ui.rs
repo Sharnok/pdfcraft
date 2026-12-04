@@ -220,10 +220,22 @@ pub(crate) fn select_all(view: &mut DocView, doc: &Document) {
 /// page-sized background picture does not hide editable labels or added notes, and within each
 /// kind the last, as the single-item tools take it.
 fn object_at(xf: &PageXform, info: &DocInfo, page: usize, objects: &[EditableObject], p: Pos2) -> Option<ObjectTarget> {
-    [ObjectKind::Added, ObjectKind::Text, ObjectKind::Image]
+    let point = user_point(xf, info, page, p);
+    let near = user_point(xf, info, page, p + egui::vec2(3.0, 0.0));
+    let reach = (point[0] - near[0]).hypot(point[1] - near[1]);
+    [ObjectKind::Added, ObjectKind::Text, ObjectKind::Path, ObjectKind::Image]
         .into_iter()
-        .find_map(|kind| objects.iter().rev().find(|o| o.target.kind == kind && screen(xf, info, page, o).expand(2.0).contains(p)))
+        .find_map(|kind| {
+            objects.iter().rev().find(|o| {
+                o.target.kind == kind && screen(xf, info, page, o).expand(3.0).contains(p) && (kind != ObjectKind::Path || o.hits_path(point, reach))
+            })
+        })
         .map(|o| o.target)
+}
+
+fn user_point(xf: &PageXform, info: &DocInfo, page: usize, p: Pos2) -> [f64; 2] {
+    let (x, y) = xf.screen_to_view(p);
+    info.pages[page].view_to_user(x, y).map(f64::from)
 }
 
 /// A press with Shift or ⌘ at `p` on `page`, whatever lies there: the object under it among the
@@ -353,7 +365,27 @@ pub(crate) fn end_marquee(
     };
     let area = rect.intersect(xf.rect);
     let sweeps = area.width() > 3.0 && area.height() > 3.0;
-    let items = objects.iter().filter(|_| sweeps).map(|o| (o.target, screen(&xf, info, page, o)));
+    // Existing text and image presses have their own controls. A painted path on
+    // the page background is selected on a click, leaving a real drag to the marquee.
+    if start.origin.distance(pos) <= 3.0
+        && !mods.shift
+        && !mods.cmd
+        && !mods.ctrl
+        && let Some(target) = object_at(&xf, info, page, &objects, pos)
+        && target.kind == ObjectKind::Path
+        && let Some(object) = objects.iter().find(|o| o.target == target)
+    {
+        session.objects.clear();
+        session.objects.page = Some(page);
+        session.objects.selected.push(object.clone());
+        return;
+    }
+    let a = user_point(&xf, info, page, area.min);
+    let b = user_point(&xf, info, page, area.max);
+    let items = objects
+        .iter()
+        .filter(|o| sweeps && (o.target.kind != ObjectKind::Path || (area.intersects(screen(&xf, info, page, o)) && o.path_intersects(a, b))))
+        .map(|o| (o.target, screen(&xf, info, page, o)));
     let targets = sweep.selection(items);
     if targets.len() > MAX_MOVE_OBJECTS {
         session.objects.notice = Some(tl!("Select at most 1000 objects at a time.").into());

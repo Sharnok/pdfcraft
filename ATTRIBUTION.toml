@@ -2195,3 +2195,25 @@ kind = "icon"
 usage = "UI icon, embedded via crates/ui-egui/src/icon_data.rs"
 sha256 = "327d197328f9feb1f88c36c9db04e9b00fe717d877459f92fcd892f5e4c349fa"
 
+
+[[asset]]
+path = "tests/fixtures/worksheet-editing/flattened.pdf"
+title = "Worksheet editing fixture (flattened)"
+author = "PdfCraft contributors"
+source = "tests/fixtures/worksheet-editing/generate_worksheet.py"
+licence = "MIT OR Apache-2.0"
+licence_file = "LICENSE-MIT"
+kind = "document"
+usage = "Original synthetic page content for editing regression tests. Generated with Python's standard library and no third-party assets."
+sha256 = "59b48e1e044e7e12409e4d9e9a133b184d9938bc0628642c3e7e664bb785a713"
+
+[[asset]]
+path = "tests/fixtures/worksheet-editing/worksheet.pdf"
+title = "Worksheet editing fixture (worksheet)"
+author = "PdfCraft contributors"
+source = "tests/fixtures/worksheet-editing/generate_worksheet.py"
+licence = "MIT OR Apache-2.0"
+licence_file = "LICENSE-MIT"
+kind = "document"
+usage = "Original synthetic page content for editing regression tests. Generated with Python's standard library and no third-party assets."
+sha256 = "a0939621a6a658fec6becb422f717b57b840772b46456ae7e0f4ac419f0d9bb7"

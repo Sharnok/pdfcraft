@@ -150,6 +150,7 @@ fn delete_one(page: usize, t: ObjectTarget) -> Edit {
         ObjectKind::Text => Edit::EditTextBlock { page, block: t.index, text: String::new(), style: crate::BlockStyle::default() },
         ObjectKind::Image => Edit::EditPageImage { page, index: t.index, change: crate::ImageEdit::Delete },
         ObjectKind::Added => Edit::DeleteContent { page, index: t.index },
+        ObjectKind::Path => Edit::DeleteObjects { page, objects: vec![t] },
     }
 }
 
@@ -166,6 +167,12 @@ pub(crate) fn delete(
 ) -> Result<(), EditError> {
     use crate::ObjectKind;
     let mut targets = objects.to_vec();
+    let paths: Vec<_> = targets.iter().filter(|t| t.kind == ObjectKind::Path).map(|t| t.index).collect();
+    pdfcraft_edit::objects::delete_paths(doc, page, &paths)?;
+    targets.retain(|t| t.kind != ObjectKind::Path);
+    if targets.is_empty() {
+        return Ok(());
+    }
     targets.sort_by_key(|t| (t.kind == ObjectKind::Added, std::cmp::Reverse(t.index)));
     targets.dedup();
     let blocks = pdfcraft_edit::text_blocks(doc, page)?;

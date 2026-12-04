@@ -255,3 +255,62 @@ fn several_objects_delete_last_first() {
     .unwrap();
     assert_eq!(order, [('t', 3), ('t', 1), ('i', 0), ('a', 2), ('a', 0)]);
 }
+
+#[test]
+fn worksheet_paths_delete_individually_without_changing_neighbours_or_shared_pages() {
+    let bytes = Arc::new(include_bytes!("../../../tests/fixtures/worksheet-editing/worksheet.pdf").to_vec());
+    let mut s = Session::new();
+    let id = s.open("worksheet.pdf", None, bytes.clone(), None).unwrap();
+    let original = s.get(id).unwrap().editable_objects(0).unwrap();
+    let other_page = s.get(id).unwrap().editable_objects(1).unwrap();
+    let before = render(&s, id);
+    let paths: Vec<_> = original.iter().filter(|o| o.target.kind == ObjectKind::Path).collect();
+    let ink = [
+        [200., 470.],
+        [200., 448.],
+        [200., 426.],
+        [42., 335.],
+        [135., 335.],
+        [236., 309.68],
+        [345., 333.5],
+        [49., 236.],
+        [130., 239.],
+        [100., 64.],
+        [80., 105.],
+    ];
+    assert_eq!(paths.len(), ink.len(), "clip, optional shape and nested Form members stay out of the path inventory");
+    assert!(!paths[3].hits_path([70., 335.], 1.0), "the hollow rectangle's interior is empty");
+    assert!(!paths[7].hits_path([58., 240.], 0.0), "the outlined letter has a counter");
+    for (object, point) in paths.iter().zip(ink) {
+        assert!(object.hits_path(point, 1.0), "{point:?} should hit {:?}", object.target);
+        s.apply(id, Edit::delete_objects(0, vec![object.target]).unwrap()).unwrap();
+        let after = render(&s, id);
+        let mut changed = 0;
+        for (i, (old, new)) in before.rgba.chunks_exact(4).zip(after.rgba.chunks_exact(4)).enumerate() {
+            if old != new {
+                let (x, y) = ((i as u32 % before.width) as f64, (before.height - 1 - i as u32 / before.width) as f64);
+                let [x0, y0, x1, y1] = object.rect;
+                assert!(x >= x0 - 2.0 && x <= x1 + 2.0 && y >= y0 - 2.0 && y <= y1 + 2.0, "unrelated pixels changed at {x}, {y}");
+                changed += 1;
+            }
+        }
+        assert!(changed > 0, "deletion must remove painted pixels");
+        let saved = s.save_bytes(id).unwrap();
+        assert!(saved.starts_with(&bytes), "ordinary save appends a revision");
+        let reopened = s.open("saved.pdf", None, saved, None).unwrap();
+        assert_eq!(s.get(reopened).unwrap().editable_objects(1).unwrap(), other_page);
+        assert_eq!(s.get(reopened).unwrap().editable_objects(0).unwrap().len() + 1, original.len());
+        assert_eq!(render(&s, reopened).rgba, after.rgba);
+        s.close(reopened);
+        s.undo(id).unwrap();
+        assert_eq!(render(&s, id).rgba, before.rgba);
+        s.redo(id).unwrap();
+        assert_eq!(render(&s, id).rgba, after.rgba);
+        s.undo(id).unwrap();
+    }
+    let raster = Arc::new(include_bytes!("../../../tests/fixtures/worksheet-editing/flattened.pdf").to_vec());
+    let flat = s.open("scan.pdf", None, raster, None).unwrap();
+    let scan = s.get(flat).unwrap().editable_objects(0).unwrap();
+    assert_eq!(scan.len(), 1);
+    assert_eq!(scan[0].target.kind, ObjectKind::Image);
+}

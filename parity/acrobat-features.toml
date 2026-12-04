@@ -2254,11 +2254,11 @@ title = "Select, move, scale, recolour and delete vector paths"
 area = "C"
 tier = "P1"
 milestone = "M7"
-status = "planned"
+status = "partial"
 commands = []
-tools = []
-evidence = []
-notes = ""
+tools = ["object_list", "object_delete", "object_move", "object_copy"]
+evidence = ["crates/engine/src/object_clip_tests.rs::worksheet_paths_delete_individually_without_changing_neighbours_or_shared_pages", "crates/ui-egui/tests/it/object_selection.rs::worksheet_rules_join_text_and_images_in_one_undoable_delete"]
+notes = "Select and delete standalone painted page paths, including dashed rules and compound outlines. Shared page content streams are isolated. Clipped and optional content, Form interiors, path scaling and recolouring remain open."
 
 [[feature]]
 id = "edit.edit-object-tool"
